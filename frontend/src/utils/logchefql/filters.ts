@@ -69,6 +69,10 @@ function pipeIndex(query: string): number {
   return -1
 }
 
+export function isFilterOnly(query: string): boolean {
+  return pipeIndex(query) < 0
+}
+
 function splitPipe(query: string): { where: string; select: string } {
   const index = pipeIndex(query)
   if (index < 0) return { where: query.trim(), select: '' }

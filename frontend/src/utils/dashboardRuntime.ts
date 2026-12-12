@@ -2,6 +2,7 @@ import type { DashboardCachePolicy } from "@/api/meta";
 import type { DashboardPanelQuery, DashboardQueryPanel, PanelInterval } from "@/api/dashboards";
 import { calculateOptimalGranularity } from "@/services/HistogramService";
 import { templateMacros } from "@/utils/template";
+import { appendCondition } from "@/utils/logchefql/filters";
 import {
   epochMs,
   parseRelativeSpec,
@@ -167,6 +168,11 @@ export function resolvePanelRange(input: {
   const own = input.panelRange ? relativeWindow(input.panelRange) : null;
   if (!own) return input.dashboardRange;
   return resolveExecutedRange(own, input.dashboardRange.zone, input.nowMs, input.effTtlSeconds);
+}
+
+export function applyDashboardFilter(panel: DashboardQueryPanel, filter: string): DashboardQueryPanel {
+  if (!filter || panel.query.language !== "logchefql") return panel;
+  return { ...panel, query: { ...panel.query, text: appendCondition(panel.query.text, `(${filter})`) } };
 }
 
 /**

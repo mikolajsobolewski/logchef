@@ -58,7 +58,9 @@ import { unwrap, type APIErrorResponse } from "@/api/types";
 import { stableStringify } from "@/utils/stableStringify";
 import { isAbortError } from "@/api/error-handler";
 import { createConcurrencyLimiter } from "@/utils/promisePool";
+import { isFilterOnly } from "@/utils/logchefql/filters";
 import {
+  applyDashboardFilter,
   classifyPanelError,
   clampTableLimit,
   execSignature,
@@ -99,6 +101,7 @@ export interface PanelState {
   error?: string;
   range?: ResolvedWindow;
   querySignature?: string;
+  executedQuery?: string;
   /** The window the query ran with, and whether a fixed interval was raised to fit the range. */
   interval?: PanelInterval;
   intervalRaised?: boolean;
@@ -115,6 +118,7 @@ interface RefreshRun {
   nowMs: number;
   effTtl: number;
   range: ResolvedWindow;
+  searchFilter: string;
   cache?: CacheDirective;
   signal: AbortSignal;
   // Queued and in-flight panels, so a tab shown twice queues each once.
@@ -130,6 +134,7 @@ interface DashboardsState {
   // blob lacks; `activeTabId` resolves it.
   requestedTabId: string | null;
   window: TimeWindow;
+  searchFilter: string;
   // The range actually EXECUTED by the most recent refresh (snapped/moving),
   // for toolbar display. Distinct from `effectiveRange` (the user's SELECTED
   // range). null until the first refresh runs.
@@ -205,6 +210,7 @@ export const useDashboardsStore = defineStore("dashboards", () => {
     panelStates: {},
     requestedTabId: null,
     window: DEFAULT_WINDOW,
+    searchFilter: "",
     appliedRange: null,
     refreshIntervalMs: 0,
     isEditing: false,
@@ -248,6 +254,7 @@ export const useDashboardsStore = defineStore("dashboards", () => {
   const panelStates = computed(() => state.data.value.panelStates);
   const preferencesStore = usePreferencesStore();
   const timeWindow = computed(() => state.data.value.window);
+  const searchFilter = computed(() => state.data.value.searchFilter);
   const appliedRange = computed(() => state.data.value.appliedRange);
   const refreshIntervalMs = computed(() => state.data.value.refreshIntervalMs);
 
@@ -375,7 +382,7 @@ export const useDashboardsStore = defineStore("dashboards", () => {
     if (defaultWindow) state.data.value.window = defaultWindow;
   }
 
-  async function loadDashboard(id: number, { discardDraft = false } = {}) {
+  async function loadDashboard(id: number, { discardDraft = false, search: initialSearch }: { discardDraft?: boolean; search?: string } = {}) {
     // Claim a load generation. The GET itself isn't abortable (shared API
     // surface), so the token is the guard: apply the response only if it's
     // still the newest load and the view hasn't been torn down.
@@ -398,6 +405,7 @@ export const useDashboardsStore = defineStore("dashboards", () => {
         resetEdit();
       }
       state.data.value.current = result.data ?? null;
+      if (initialSearch !== undefined) state.data.value.searchFilter = isFilterOnly(initialSearch) ? initialSearch.trim() : "";
       state.data.value.panelStates = {};
       // A dashboard with a saved default opens in that range; one without keeps
       // the range the viewer already has.
@@ -447,6 +455,20 @@ export const useDashboardsStore = defineStore("dashboards", () => {
   function setWindow(next: TimeWindow) {
     state.data.value.window = next;
     scheduleRefresh();
+  }
+
+  async function setSearchFilter(next: string): Promise<boolean> {
+    const filter = next.trim();
+    if (!isFilterOnly(filter)) return false;
+    if (filter === searchFilter.value) return true;
+    state.data.value.searchFilter = filter;
+    clearPreview();
+    if (refreshCoalesceTimer !== null) {
+      clearTimeout(refreshCoalesceTimer);
+      refreshCoalesceTimer = null;
+    }
+    await refreshAllPanels();
+    return true;
   }
 
   function setRefreshInterval(ms: number) {
@@ -603,7 +625,8 @@ export const useDashboardsStore = defineStore("dashboards", () => {
     panel: DashboardPanel,
     range: ResolvedWindow,
     signal: AbortSignal,
-    cache?: CacheDirective
+    cache?: CacheDirective,
+    filter = searchFilter.value
   ) {
     // Server-side redaction (B1 per-panel): a panel the viewer can't reach comes
     // back flagged `locked` with its query blanked. Render the locked state
@@ -616,15 +639,17 @@ export const useDashboardsStore = defineStore("dashboards", () => {
     // after its batch was superseded must not stomp a completed panel back to
     // loading (and then never resolve because the request never fires).
     if (signal.aborted) return;
-    setPanelState(panel.id, { status: "loading" });
+    const effectivePanel = applyDashboardFilter(panel, filter);
+    const executedQuery = effectivePanel.query.text;
+    setPanelState(panel.id, { status: "loading", executedQuery });
     try {
-      const result = await fetchPanelFrame(panel, range, signal, cache);
+      const result = await fetchPanelFrame(effectivePanel, range, signal, cache);
       if (signal.aborted) return;
-      setPanelState(panel.id, { ...result, range });
+      setPanelState(panel.id, { ...result, range, executedQuery });
     } catch (err) {
       if (signal.aborted || isAbortError(err)) return;
       const { locked, message } = classifyPanelError(err);
-      setPanelState(panel.id, { status: locked ? "locked" : "error", error: message });
+      setPanelState(panel.id, { status: locked ? "locked" : "error", error: message, executedQuery });
     }
   }
 
@@ -657,7 +682,7 @@ export const useDashboardsStore = defineStore("dashboards", () => {
         limitPanelFetch(async () => {
           try {
             if (run.signal.aborted || !activeTabPanels().some((p) => p.id === panel.id)) return;
-            await executePanel(panel, panelRange(panel, run.range, run.nowMs, run.effTtl), run.signal, run.cache);
+            await executePanel(panel, panelRange(panel, run.range, run.nowMs, run.effTtl), run.signal, run.cache, run.searchFilter);
             if (!run.signal.aborted) run.completed.add(panel.id);
           } finally {
             run.queued.delete(panel.id);
@@ -728,7 +753,7 @@ export const useDashboardsStore = defineStore("dashboards", () => {
     // Only the tab on screen runs. A hidden tab's results belong to an earlier
     // refresh: drop them, so the tab holds no frames while hidden and runs
     // with this refresh's range when it is shown.
-    const run: RefreshRun = { range, nowMs, effTtl, cache, signal, queued: new Set(), completed: new Set() };
+    const run: RefreshRun = { range, nowMs, effTtl, cache, signal, searchFilter: searchFilter.value, queued: new Set(), completed: new Set() };
     refreshRun = run;
     const panels = activeTabPanels();
     const shown = new Set(panels.map((p) => p.id));
@@ -1173,7 +1198,7 @@ export const useDashboardsStore = defineStore("dashboards", () => {
     state.data.value.previewState = { status: "loading" };
     try {
       const range = panelRange(panel, effectiveRange.value, Date.now(), 0);
-      const result = await fetchPanelFrame(panel, range, signal);
+      const result = await fetchPanelFrame(applyDashboardFilter(panel, searchFilter.value), range, signal);
       if (signal.aborted) return;
       if (result.frame) markRaw(result.frame);
       state.data.value.previewState = { ...result, range, querySignature };
@@ -1213,6 +1238,7 @@ export const useDashboardsStore = defineStore("dashboards", () => {
     state.data.value.current = null;
     state.data.value.panelStates = {};
     state.data.value.requestedTabId = null;
+    state.data.value.searchFilter = "";
     state.data.value.appliedRange = null;
     resetEdit();
   }
@@ -1228,6 +1254,7 @@ export const useDashboardsStore = defineStore("dashboards", () => {
     current,
     panelStates,
     window: timeWindow,
+    searchFilter,
     appliedRange,
     refreshIntervalMs,
     effectiveRange,
@@ -1254,6 +1281,7 @@ export const useDashboardsStore = defineStore("dashboards", () => {
 
     // time + refresh
     setWindow,
+    setSearchFilter,
     setRefreshInterval,
     refreshAllPanels,
     setActiveTab,

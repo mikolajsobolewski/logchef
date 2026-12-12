@@ -9,7 +9,7 @@ import {
   nextTick,
 } from "vue";
 import { storeToRefs } from "pinia";
-import { useRouter, onBeforeRouteLeave } from "vue-router";
+import { useRoute, useRouter, onBeforeRouteLeave } from "vue-router";
 import { Button } from "@/components/ui/button";
 import { Info } from "lucide-vue-next";
 import { useToast } from "@/composables/useToast";
@@ -43,7 +43,7 @@ import type { SaveQueryFormData } from "@/views/explore/types";
 import type { SavedQuery } from "@/api/savedQueries";
 import type { FilterCondition } from "@/api/logchefql";
 import { copyText } from "@/utils/clipboard";
-import { addSelectField, appendCondition, buildCondition, fieldPath, filteredColumns, removeColumnConditions, type FilterOperator } from "@/utils/logchefql/filters";
+import { addSelectField, appendCondition, buildCondition, fieldPath, filteredColumns, isFilterOnly, removeColumnConditions, type FilterOperator } from "@/utils/logchefql/filters";
 import { appendLogsqlFilter, buildLogsqlFilter, logsqlField } from "@/utils/logsql/filters";
 import { logsqlFilterFields } from "@/utils/logsql/fields";
 import { epochMs, toRfc3339 } from "@/utils/timeWindow";
@@ -64,6 +64,9 @@ import WindowedSearchPanel from "./components/WindowedSearchPanel.vue";
 import ExploreJsonResults from "./components/ExploreJsonResults.vue";
 import AggregationResult from "./components/AggregationResult.vue";
 import LiveTailPanel from "./components/LiveTailPanel.vue";
+import InvestigationWidget from "./components/InvestigationWidget.vue";
+import { exploreWidgetKey, MAX_EXPLORE_WIDGETS, MAX_EXPLORE_WIDGETS_LENGTH, readExploreWidgets, type ExploreWidget } from "@/lib/exploreWidgets";
+import { createConcurrencyLimiter } from "@/utils/promisePool";
 import AskChefDrawer from "@/components/ask-chef/AskChefDrawer.vue";
 import { ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
 
@@ -71,6 +74,7 @@ const { t } = useI18n();
 
 // Router and stores
 const router = useRouter();
+const route = useRoute();
 const exploreStore = useExploreStore();
 function getEditorValuesWindow(): CompletionValuesWindow | null {
   if (!exploreStore.hasWindow) return null;
@@ -99,6 +103,34 @@ const rows = computed(() => runs.results?.rows ?? []);
 
 const nav = useExplorerNavigator();
 const savedViews = useSavedViewsStore();
+const investigationWidgets = computed(() => readExploreWidgets(route.query.widgets));
+const investigationRun = computed(() => {
+  const execution = runs.shown;
+  if (nav.status.value !== "ready" || exploreStore.isLive || execution?.source.source_type !== "victorialogs") return null;
+  return execution.query.mode === "logchefql" && isFilterOnly(execution.query.text) ? execution : null;
+});
+const enqueueWidget = createConcurrencyLimiter(1);
+
+function addInvestigationWidget(widget: ExploreWidget) {
+  if (!investigationRun.value) return;
+  const current = investigationWidgets.value;
+  if (current.some(item => exploreWidgetKey(item) === exploreWidgetKey(widget))) return;
+  const encoded = JSON.stringify([...current, widget]);
+  if (current.length >= MAX_EXPLORE_WIDGETS || encoded.length > MAX_EXPLORE_WIDGETS_LENGTH) {
+    toast({ title: t("explore.investigationWidgetLimit"), variant: "destructive" });
+    return;
+  }
+  void nav.setInvestigationWidgets(encoded);
+}
+
+function showInvestigationDocuments(field: string, value: string) {
+  addInvestigationWidget({ kind: "documents", field, value });
+}
+
+function removeInvestigationWidget(widget: ExploreWidget) {
+  const next = investigationWidgets.value.filter(item => exploreWidgetKey(item) !== exploreWidgetKey(widget));
+  void nav.setInvestigationWidgets(next.length ? JSON.stringify(next) : undefined);
+}
 const isInitializing = computed(() => nav.status.value === 'loading' || nav.status.value === 'error');
 const initializationError = nav.error;
 
@@ -991,6 +1023,9 @@ const onSaveQueryModalSave = async (formData: SaveQueryFormData, done?: () => vo
             :shown-columns="tableShownColumns"
             :query-fields="sidebarQuery.fields"
             :query-fields-language="sidebarQuery.language"
+            :investigation-widgets="!!investigationRun"
+            @top-values="field => addInvestigationWidget({ kind: 'top', field })"
+            @show-documents="showInvestigationDocuments"
             @add-filter="handleAddFieldFilter"
             @add-column="handleAddFieldColumn"
             @remove-column="handleRemoveFieldColumn"
@@ -1143,6 +1178,22 @@ const onSaveQueryModalSave = async (formData: SaveQueryFormData, done?: () => vo
               hasValidSource &&
               exploreStore.hasWindow
             ">
+              <div
+                v-if="investigationRun && investigationWidgets.length"
+                class="grid max-h-[42vh] shrink-0 grid-cols-1 gap-2 overflow-auto border-b p-2 md:grid-cols-2 xl:grid-cols-3"
+                :aria-label="t('explore.investigationWidgets')"
+              >
+                <InvestigationWidget
+                  v-for="widget in investigationWidgets"
+                  :key="exploreWidgetKey(widget)"
+                  :widget="widget"
+                  :execution="investigationRun"
+                  :enqueue="enqueueWidget"
+                  @documents="showInvestigationDocuments"
+                  @remove="removeInvestigationWidget(widget)"
+                />
+              </div>
+
               <!-- Results Area -->
               <div class="flex-1 overflow-hidden relative bg-background" :class="{ 'opacity-50 grayscale': resultsStale }"
                 :data-stale="resultsStale || undefined">

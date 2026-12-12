@@ -786,6 +786,51 @@ describe("dashboards store — schema 2 request parity", () => {
     return store;
   }
 
+  it("inherits a shared filter across count and result panels without editing their saved queries", async () => {
+    const localQuery = 'level="error" or level="warn" | count() by service';
+    const count = chartPanel("total");
+    const breakdown = chartPanel("methods", { group_by: "method" });
+    const logs = tablePanel("logs");
+    const local = { ...tablePanel("filtered"), query: { ...tablePanel().query, text: localQuery } };
+    const native = { ...tablePanel("native"), query: { ...tablePanel().query, language: "logsql" as const, text: "*" } };
+    const store = await runPanels(count, breakdown, logs, local, native);
+    const filter = 'service="api" or service="worker"';
+    vi.clearAllMocks();
+    expect(await store.setSearchFilter(filter)).toBe(true);
+    expect(mocks.translate).toHaveBeenCalledTimes(2);
+    for (const call of mocks.translate.mock.calls) expect(call[2].query).toBe(`(${filter})`);
+    expect(mocks.histogram.mock.calls.map(call => call[2].group_by)).toContain("method");
+    expect(mocks.logchefqlQuery.mock.calls.map(call => call[2].query)).toEqual(expect.arrayContaining([
+      `(${filter})`,
+      `(level="error" or level="warn") and (${filter}) | count() by service`,
+    ]));
+    expect(mocks.logsQuery.mock.calls[0][2].query_text).toBe("*");
+    expect(store.getPanelState("filtered").executedQuery).toBe(`(level="error" or level="warn") and (${filter}) | count() by service`);
+    expect(currentPanels(store)).toEqual([count, breakdown, logs, local, native]);
+    expect(store.isDirty).toBe(false);
+    expect(mocks.update).not.toHaveBeenCalled();
+
+    vi.clearAllMocks();
+    expect(await store.setSearchFilter('service="db"')).toBe(true);
+    expect(store.getPanelState("total").executedQuery).toBe('(service="db")');
+    expect(store.getPanelState("filtered").executedQuery).toBe('(level="error" or level="warn") and (service="db") | count() by service');
+
+    vi.clearAllMocks();
+    expect(await store.setSearchFilter('service="db" | count()')).toBe(false);
+    expect(store.searchFilter).toBe('service="db"');
+    expect(mocks.translate).not.toHaveBeenCalled();
+    expect(mocks.logchefqlQuery).not.toHaveBeenCalled();
+
+    await store.previewPanel(local);
+    expect(mocks.logchefqlQuery.mock.calls[0][2].query).toBe('(level="error" or level="warn") and (service="db") | count() by service');
+    await store.setSearchFilter("");
+    expect(store.getPanelState("filtered").executedQuery).toBe(localQuery);
+    expect(store.getPanelState("total").executedQuery).toBe("");
+    await store.setSearchFilter('service="api"');
+    store.clearCurrent();
+    expect(store.searchFilter).toBe("");
+  });
+
   it("ignores VictoriaLogs type guesses for a LogchefQL result before source metadata is loaded", async () => {
     mocks.logchefqlQuery.mockResolvedValue({ status: "success", data: { logs: [{ n: "00123" }], columns: [{ name: "n", type: "UInt64" }], generated_query_language: "logsql" } });
     const store = await runPanels(tablePanel("vl-result"));

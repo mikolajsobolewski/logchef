@@ -62,6 +62,7 @@ import type { Dashboard, DashboardPanel as PanelModel, DashboardLayoutItem } fro
 import { QUICK_RANGES } from "@/lib/quickRanges";
 import { epochMs, formatInZone } from "@/utils/timeWindow";
 import { CALENDAR_RANGES, relativeRangeLabel } from "@/utils/rangeLabel";
+import { isFilterOnly } from "@/utils/logchefql/filters";
 
 const { t, locale } = useI18n();
 
@@ -102,6 +103,31 @@ const activeBlob = computed(() => {
   const current = store.current;
   return current && !current.corrupt && current.panels.version === 2 ? current.panels : null;
 });
+
+function querySearch(): string {
+  const query = route.query.q;
+  return typeof query === "string" ? query.trim() : "";
+}
+
+const searchInput = ref(querySearch());
+watch(() => route.query.q, () => {
+  searchInput.value = querySearch();
+  if (store.current?.id === dashboardId.value) void store.setSearchFilter(searchInput.value);
+});
+const searchable = computed(() => activeBlob.value?.panels.some((p) => !p.locked && p.query?.language === "logchefql"));
+const hasNativePanels = computed(() => activeBlob.value?.panels.some((p) => !p.locked && p.query && p.query.language !== "logchefql"));
+const invalidSearch = computed(() => !isFilterOnly(searchInput.value));
+
+async function applySearch() {
+  if (invalidSearch.value) return;
+  searchInput.value = searchInput.value.trim();
+  await router.push({ query: { ...route.query, q: searchInput.value || undefined } });
+}
+
+async function clearSearch() {
+  searchInput.value = "";
+  await applySearch();
+}
 
 // The grid shows one tab: the one the URL names, or the first.
 const placements = computed(() => {
@@ -612,7 +638,8 @@ async function load() {
   loadFailure.value = null;
   // The tab comes first, so the first refresh runs the tab in the URL and no other.
   store.setActiveTab(queryTab());
-  const result = await store.loadDashboard(dashboardId.value);
+  searchInput.value = querySearch();
+  const result = await store.loadDashboard(dashboardId.value, { search: searchInput.value });
   if (generation !== loadGeneration) return;
   if (!result.success || !store.current) {
     loadFailure.value = result.error?.error_type === "NotFoundError" ? "notFound" : "failed";
@@ -850,6 +877,24 @@ onBeforeRouteUpdate((to, from) => {
         </template>
       </div>
     </div>
+
+    <form v-if="dashboard && !store.needsReload && searchable" class="mb-4 space-y-1" @submit.prevent="applySearch">
+      <label for="dashboard-search" class="text-xs font-medium">{{ t('dashboards.searchFilter') }}</label>
+      <div class="flex items-center gap-2">
+        <Input
+          id="dashboard-search"
+          v-model="searchInput"
+          class="h-9 flex-1 font-mono text-sm"
+          :placeholder="t('dashboards.searchFilterPlaceholder')"
+          :aria-invalid="invalidSearch"
+          :disabled="isEditing"
+        />
+        <Button type="submit" size="sm" :disabled="invalidSearch || isEditing">{{ t('ui.run') }}</Button>
+        <Button type="button" variant="outline" size="sm" :disabled="isEditing || (!searchInput && !store.searchFilter)" @click="clearSearch">{{ t('ui.clear') }}</Button>
+      </div>
+      <p v-if="invalidSearch" class="text-xs text-destructive" role="alert">{{ t('dashboards.searchFilterOnly') }}</p>
+      <p v-else-if="hasNativePanels" class="text-xs text-muted-foreground">{{ t('dashboards.searchFilterNativeNotice') }}</p>
+    </form>
 
     <div v-if="store.needsReload" role="status" class="flex items-center justify-center gap-3 border border-amber-500/25 bg-amber-500/10 p-3 text-sm">
       <span>{{ t('ui.dashboardNeedsReload') }}</span>

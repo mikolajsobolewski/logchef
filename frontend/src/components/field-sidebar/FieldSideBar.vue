@@ -52,6 +52,7 @@ const props = withDefaults(defineProps<{
   queryFields?: string[]
   // The language the query fields are named in.
   queryFieldsLanguage?: 'logchefql' | 'logsql'
+  investigationWidgets?: boolean
 }>(), {
   expanded: false,
   source: null,
@@ -84,6 +85,8 @@ const emit = defineEmits<{
   (e: 'add-filter', field: string, value: string, operator: '=' | '!='): void
   (e: 'field-click', field: string): void
   (e: 'add-column', field: string): void
+  (e: 'top-values', field: string): void
+  (e: 'show-documents', field: string, value: string): void
   (e: 'remove-column', field: string): void
 }>()
 
@@ -447,6 +450,9 @@ onUnmounted(() => {
                   @toggle="toggleField"
                   @load="field => loadField(field.name, field.type)"
                   @add-filter="addFilter"
+                  :investigation-widgets="investigationWidgets"
+                  @top-values="field => emit('top-values', field)"
+                  @show-documents="(field, value) => emit('show-documents', field, value)"
                   :column-shown="shownColumnSet.has(field.name)"
                   @toggle-column="toggleColumn"
                 />

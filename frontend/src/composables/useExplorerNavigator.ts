@@ -274,7 +274,13 @@ export function useExplorerNavigator() {
 
   function record(history: 'push' | 'replace', query: Record<string, string>) {
     shown = query
-    if (!sameExploreLocation(route.query, query)) return router[history]({ path: EXPLORE_PATH, query })
+    if (sameExploreLocation(route.query, query)) return
+    const widgets = route.query.team === query.team && route.query.source === query.source ? route.query.widgets : undefined
+    return router[history]({ path: EXPLORE_PATH, query: { ...query, ...(widgets ? { widgets } : {}) } })
+  }
+
+  function setInvestigationWidgets(widgets: string | undefined) {
+    if (isHere()) return router.replace({ path: EXPLORE_PATH, query: { ...route.query, widgets } })
   }
 
   /** Pushes a history entry for the team and runs its stored or first connected source's draft. */
@@ -393,5 +399,5 @@ export function useExplorerNavigator() {
     if (status.value === 'ready' && runs.current?.status !== 'validating') void runs.page(action)
   }
 
-  return { status, error, pending, selectTeam, selectSource, openSavedQuery, selectView, resetView, setWindow, setLimit, newQuery, run, cancel, page, recordAfter, retry: () => openRoute() }
+  return { status, error, pending, setInvestigationWidgets, selectTeam, selectSource, openSavedQuery, selectView, resetView, setWindow, setLimit, newQuery, run, cancel, page, recordAfter, retry: () => openRoute() }
 }

@@ -357,6 +357,41 @@ describe("DashboardView tabs", () => {
     return router.currentRoute.value.query.tab;
   }
 
+  it("restores the dashboard search from the URL, updates all queries and preserves it in Explorer links", async () => {
+    const panel = {
+      id: "p", kind: "query", title: "Errors", team_id: 1, source_id: 1,
+      query: { mode: "result", language: "logchefql", text: 'level="error"', limit: 10 },
+      viz: { type: "table" },
+    };
+    api.get.mockResolvedValue({ status: "success", data: {
+      ...dashboard,
+      panels: { version: 2, features: [], tabs: [{ id: "main", title: "Main", layout: [{ id: "p", x: 0, y: 0, w: 12, h: 2 }] }], panels: [panel] },
+    } });
+    api.post.mockImplementation(async (_url: string, body: { query: string }) => {
+      tabs.queries.push(body.query);
+      return { status: "success", data: { logs: [], columns: [] } };
+    });
+    await open('/dashboards/1?q=service%3D%22api%22');
+    const input = host.querySelector<HTMLInputElement>("#dashboard-search")!;
+    expect(input.value).toBe('service="api"');
+    expect(tabs.queries).toEqual(['level="error" and (service="api")']);
+    input.value = 'service="worker"';
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+    button("Run", host).click();
+    await settle();
+    await settle();
+    expect(router.currentRoute.value.query.q).toBe('service="worker"');
+    expect(tabs.queries.at(-1)).toBe('level="error" and (service="worker")');
+    const link = host.querySelector<HTMLAnchorElement>(".dash-panel__title--link")!;
+    expect(new URL(link.href).searchParams.get("q")).toBe('level="error" and (service="worker")');
+    button("Clear", host).click();
+    await settle();
+    await settle();
+    expect(router.currentRoute.value.query.q).toBeUndefined();
+    expect(tabs.queries.at(-1)).toBe('level="error"');
+  });
+
   it("opens on the tab in the URL after a reload and requests only that tab's panel", async () => {
     await open("/dashboards/1?tab=week");
     expect(tab("Last 7 days").getAttribute("aria-selected")).toBe("true");

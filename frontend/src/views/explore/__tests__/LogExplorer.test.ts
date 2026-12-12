@@ -56,11 +56,11 @@ describe("LogExplorer", () => {
     document.body.innerHTML = "";
   });
 
-  async function mountExplorer(location: Record<string, string>, views = noViews, result: QueryResponse = logs) {
+  async function mountExplorer(location: Record<string, string>, views = noViews, result: QueryResponse = logs, selectedSource = source) {
     vi.spyOn(teamsApi, "getTeam").mockImplementation(id => ok({ ...team, id, created_by: "1" }));
     vi.spyOn(teamsApi, "listUserTeams").mockReturnValue(ok([team]) as never);
-    vi.spyOn(sourcesApi, "listTeamSources").mockReturnValue(ok([source]) as never);
-    vi.spyOn(sourcesApi, "getTeamSource").mockReturnValue(ok(source) as never);
+    vi.spyOn(sourcesApi, "listTeamSources").mockReturnValue(ok([selectedSource]) as never);
+    vi.spyOn(sourcesApi, "getTeamSource").mockReturnValue(ok(selectedSource) as never);
     vi.spyOn(sourcesApi, "getFieldValues").mockImplementation(async (_team, _source, fieldName, fieldType) => ({
       status: "success",
       data: { field_name: fieldName, field_type: fieldType, is_low_cardinality: true, values: [{ value: "1", count: 4 }, { value: "2", count: 3 }], total_distinct: 2 },
@@ -108,6 +108,35 @@ describe("LogExplorer", () => {
     if (!button) throw new Error(`Missing sidebar ${label} button`);
     return button;
   }
+
+  it("pins top values and documents without replacing the Explorer results", async () => {
+    const { host, query, router } = await mountExplorer(
+      { q: 'service="api"', start: "1796965200000", end: "1796968800000" },
+      noViews,
+      logs,
+      { ...source, source_type: "victorialogs", connection: { base_url: "http://example.test" } },
+    );
+    const shown = useExploreRuns().shown;
+    const range = query.mock.calls[0]![2];
+    const top = host.querySelector<HTMLButtonElement>('button[aria-label="Top values: host"]')!;
+    query.mockImplementation(() => ok({
+      ...logs, logs: [{ value: "02", count: "7" }],
+      columns: [{ name: "value", type: "String" }, { name: "count", type: "UInt64" }],
+    }) as never);
+    top.click();
+    await vi.waitFor(() => expect(lastQuery(query)).toBe('service="api" | count() by "host" as value | sort count desc | limit 10'));
+    await vi.waitFor(() => expect(host.querySelector('[data-investigation-widget] button.panel-table__cell-button')).not.toBeNull());
+    expect(useExploreRuns().shown).toBe(shown);
+    expect(router.currentRoute.value.query.q).toBe('service="api"');
+
+    query.mockImplementation(() => ok(logs) as never);
+    host.querySelector<HTMLButtonElement>('[data-investigation-widget] button.panel-table__cell-button')!.click();
+    await vi.waitFor(() => expect(lastQuery(query)).toBe('service="api" and host="02"'));
+    expect(query.mock.lastCall![2]).toMatchObject({ start_time: range.start_time, end_time: range.end_time });
+    expect(host.querySelectorAll('[data-investigation-widget]')).toHaveLength(2);
+    expect(useExploreRuns().shown).toBe(shown);
+    expect(JSON.parse(router.currentRoute.value.query.widgets as string)).toContainEqual({ kind: "documents", field: "host", value: "02" });
+  });
 
   it("runs the query when a sidebar value is included", async () => {
     const { host, query, router } = await mountExplorer({ q: "status=500", t: "7d" });

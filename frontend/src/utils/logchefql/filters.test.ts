@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest'
-import { addSelectField, appendCondition, buildCondition, containsTerm, fieldPath, filterChoices, filteredColumns, isLongValue, removeColumnConditions } from './filters'
+import { addSelectField, appendCondition, buildCondition, containsTerm, fieldPath, filterChoices, filteredColumns, isFilterOnly, isLongValue, removeColumnConditions } from './filters'
 
 describe('buildCondition', () => {
   it('escapes backslashes before quotes so an escaped JSON line survives', () => {
@@ -35,6 +35,15 @@ describe('contains filters', () => {
     expect(containsTerm(line, '  batch 42 ')).toBe('batch 42')
     expect(containsTerm(line)).toBe('processed batch 42 for account placeholder after retrying')
     expect(containsTerm('first line\nsecond line')).toBe('first line')
+  })
+})
+
+describe('isFilterOnly', () => {
+  it('rejects pipelines, but accepts pipes inside strings', () => {
+    expect(isFilterOnly('')).toBe(true)
+    expect(isFilterOnly('msg="a|b"')).toBe(true)
+    expect(isFilterOnly('msg="a" | count()')).toBe(false)
+    expect(isFilterOnly('msg="a" |')).toBe(false)
   })
 })
 

@@ -62,7 +62,9 @@ const exploreLink = computed(() => {
   if (!props.linkTitle || isLocked.value || panelState.value.status === "unsupported") return null;
   if (props.panel.locked) return null;
   const range = panelState.value.range ?? store.appliedRange ?? store.effectiveRange;
-  return { name: "LogExplorer", query: panelExploreQuery(props.panel, range) };
+  const executedQuery = panelState.value.executedQuery;
+  const panel = executedQuery === undefined ? props.panel : { ...props.panel, query: { ...props.panel.query, text: executedQuery } };
+  return { name: "LogExplorer", query: panelExploreQuery(panel, range) };
 });
 
 // Chart body height = outer height minus the header row (when shown) and the

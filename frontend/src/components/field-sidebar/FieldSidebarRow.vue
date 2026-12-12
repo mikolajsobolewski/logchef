@@ -9,7 +9,7 @@ import { Badge } from '@/components/ui/badge'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
-import { AlertTriangle, ChevronRight, Loader2, Minus, RefreshCw } from 'lucide-vue-next'
+import { AlertTriangle, ChevronRight, Loader2, ListPlus, Minus, RefreshCw, Table2 } from 'lucide-vue-next'
 import { cn } from '@/lib/utils'
 import ColumnToggleButton from './ColumnToggleButton.vue'
 import type { FieldLoadingState } from '@/composables/useFieldValuesLoader'
@@ -22,6 +22,7 @@ const props = defineProps<{
   expanded: boolean
   // The results table shows this field as a column.
   columnShown?: boolean
+  investigationWidgets?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -29,6 +30,8 @@ const emit = defineEmits<{
   (e: 'load', field: FieldInfo): void
   (e: 'add-filter', field: string, value: string, operator: '=' | '!='): void
   (e: 'toggle-column', field: string): void
+  (e: 'top-values', field: string): void
+  (e: 'show-documents', field: string, value: string): void
 }>()
 
 const { t } = useI18n()
@@ -80,6 +83,16 @@ const tooManyValues = computed(() => hasTooManyValues(props.field, values.value)
           </Badge>
         </div>
       </CollapsibleTrigger>
+      <button
+        v-if="investigationWidgets"
+        type="button"
+        class="flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-primary/10 hover:text-foreground"
+        :aria-label="t('explore.investigationTopValues', { field: field.name })"
+        :title="t('explore.investigationTopValues', { field: field.name })"
+        @click="emit('top-values', field.name)"
+      >
+        <ListPlus class="size-3.5" />
+      </button>
       <ColumnToggleButton :field="field.name" :shown="!!columnShown" @toggle="emit('toggle-column', field.name)" />
       </div>
 
@@ -148,6 +161,16 @@ const tooManyValues = computed(() => hasTooManyValues(props.field, values.value)
                   </span>
                 </button>
 
+                <button
+                  v-if="investigationWidgets"
+                  type="button"
+                  class="flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-primary/10 hover:text-foreground"
+                  :aria-label="t('explore.investigationDocuments', { field: field.name, value: valueInfo.value })"
+                  :title="t('explore.investigationDocuments', { field: field.name, value: valueInfo.value })"
+                  @click="emit('show-documents', field.name, valueInfo.value)"
+                >
+                  <Table2 class="size-3.5" />
+                </button>
                 <TooltipProvider>
                   <Tooltip>
                     <TooltipTrigger asChild>
