@@ -26,6 +26,7 @@ const props = withDefaults(
     // a schema with thousands of fields stays cheap to open and type into.
     maxVisibleItems?: number
     triggerClass?: string
+    triggerLabel?: string
     disabled?: boolean
   }>(),
   {
@@ -110,6 +111,7 @@ function onKeydown(e: KeyboardEvent) {
       <button
         type="button"
         role="combobox"
+        :aria-label="triggerLabel"
         :aria-expanded="open"
         :disabled="disabled"
         :class="cn(

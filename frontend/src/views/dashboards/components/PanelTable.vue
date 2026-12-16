@@ -32,10 +32,11 @@ interface Props {
   rules?: TableRule[];
   // Columns whose non-null cells are buttons that emit their raw value.
   clickableColumns?: string[];
+  columnLabels?: Readonly<Record<string, string>>;
 }
 const preferences = usePreferencesStore();
 const props = defineProps<Props>();
-const emit = defineEmits<{ (e: "cell-click", column: string, value: unknown): void }>();
+const emit = defineEmits<{ (e: "cell-click", column: string, value: unknown, row: Record<string, unknown>): void }>();
 const typedFrame = computed(() => frameWithKinds(props.frame, { ...guessedTimeKinds(props.frame), ...props.kinds }));
 const rows = computed(() => typedFrame.value.rows);
 
@@ -102,7 +103,10 @@ function cellValue(row: Record<string, unknown>, column: string): string {
   return formattedTableCell(row[column], typedFrame.value.columns.find((c) => c.name === column), props.columnFormats?.[column], preferences.zone);
 }
 function rawCell(idx: number, column: string): unknown {
-  return typedFrame.value.rawRows[page.value * PAGE_SIZE + idx]?.[column] ?? null;
+  return rawRow(idx)[column] ?? null;
+}
+function rawRow(idx: number): Record<string, unknown> {
+  return typedFrame.value.rawRows[page.value * PAGE_SIZE + idx];
 }
 function clickable(idx: number, column: string): boolean {
   return !!props.clickableColumns?.includes(column) && rawCell(idx, column) !== null;
@@ -132,7 +136,7 @@ const notices = computed(() => {
               :key="col"
               class="panel-table__head"
             >
-              {{ col }}
+              {{ columnLabels?.[col] ?? col }}
             </TableHead>
           </TableRow>
         </TableHeader>
@@ -149,7 +153,7 @@ const notices = computed(() => {
                 v-if="clickable(idx, col)"
                 type="button"
                 class="panel-table__cell-button"
-                @click="emit('cell-click', col, rawCell(idx, col))"
+                @click="emit('cell-click', col, rawCell(idx, col), rawRow(idx))"
               >{{ cellValue(row, col) }}</button>
               <template v-else>{{ cellValue(row, col) }}</template>
             </TableCell>

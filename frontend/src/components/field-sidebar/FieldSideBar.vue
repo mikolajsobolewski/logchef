@@ -365,6 +365,7 @@ onUnmounted(() => {
         <div class="flex items-center justify-between mb-2">
           <span class='text-sm font-semibold text-foreground'>{{ t('ui.fields') }}</span>
           <div class="flex items-center gap-1">
+            <slot name="create" />
             <TooltipProvider>
               <Tooltip>
                 <TooltipTrigger asChild>

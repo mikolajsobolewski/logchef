@@ -79,6 +79,10 @@ function splitPipe(query: string): { where: string; select: string } {
   return { where: query.slice(0, index).trim(), select: query.slice(index + 1).trim() }
 }
 
+export function filterBeforePipe(query: string): string {
+  return splitPipe(query).where
+}
+
 function joinPipe(where: string, select: string): string {
   if (!select) return where
   return where ? `${where} | ${select}` : `| ${select}`

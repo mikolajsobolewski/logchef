@@ -65,6 +65,9 @@ import ExploreJsonResults from "./components/ExploreJsonResults.vue";
 import AggregationResult from "./components/AggregationResult.vue";
 import LiveTailPanel from "./components/LiveTailPanel.vue";
 import InvestigationWidget from "./components/InvestigationWidget.vue";
+import AggregationWidget from "./components/AggregationWidget.vue";
+import ExploreCreateMenu from "./components/ExploreCreateMenu.vue";
+import type { ExploreAggregation } from "@/lib/exploreAggregation";
 import { exploreWidgetKey, MAX_EXPLORE_WIDGETS, MAX_EXPLORE_WIDGETS_LENGTH, readExploreWidgets, type ExploreWidget } from "@/lib/exploreWidgets";
 import { createConcurrencyLimiter } from "@/utils/promisePool";
 import AskChefDrawer from "@/components/ask-chef/AskChefDrawer.vue";
@@ -109,18 +112,50 @@ const investigationRun = computed(() => {
   if (nav.status.value !== "ready" || exploreStore.isLive || execution?.source.source_type !== "victorialogs") return null;
   return execution.query.mode === "logchefql" && isFilterOnly(execution.query.text) ? execution : null;
 });
+const aggregationWidgetRun = computed(() => {
+  const execution = runs.shown;
+  if (nav.status.value !== "ready" || exploreStore.isLive || execution?.query.mode !== "logchefql") return null;
+  const language = getNativeQueryLanguageForSource(execution.source);
+  return language === "clickhouse-sql" || language === "logsql" ? execution : null;
+});
+const visibleWidgets = computed(() => investigationWidgets.value.filter(widget =>
+  widget.kind === "aggregation" ? aggregationWidgetRun.value : investigationRun.value));
 const enqueueWidget = createConcurrencyLimiter(1);
+const enqueueWidgetChange = createConcurrencyLimiter(1);
+
+function changeInvestigationWidgets(change: (current: ExploreWidget[]) => ExploreWidget[]) {
+  const { team, source } = route.query;
+  return enqueueWidgetChange(async () => {
+    if (route.query.team !== team || route.query.source !== source) return false;
+    const next = change(investigationWidgets.value);
+    const encoded = next.length ? JSON.stringify(next) : undefined;
+    if (next.length > MAX_EXPLORE_WIDGETS || (encoded?.length ?? 0) > MAX_EXPLORE_WIDGETS_LENGTH) {
+      toast({ title: t("explore.investigationWidgetLimit"), variant: "destructive" });
+      return false;
+    }
+    if (encoded === route.query.widgets) return true;
+    const navigation = nav.setInvestigationWidgets(encoded);
+    return navigation !== undefined && !await navigation;
+  });
+}
 
 function addInvestigationWidget(widget: ExploreWidget) {
-  if (!investigationRun.value) return;
-  const current = investigationWidgets.value;
-  if (current.some(item => exploreWidgetKey(item) === exploreWidgetKey(widget))) return;
-  const encoded = JSON.stringify([...current, widget]);
-  if (current.length >= MAX_EXPLORE_WIDGETS || encoded.length > MAX_EXPLORE_WIDGETS_LENGTH) {
-    toast({ title: t("explore.investigationWidgetLimit"), variant: "destructive" });
-    return;
-  }
-  void nav.setInvestigationWidgets(encoded);
+  if (!(widget.kind === "aggregation" ? aggregationWidgetRun.value : investigationRun.value)) return;
+  void changeInvestigationWidgets(current => {
+    if (current.some(item => exploreWidgetKey(item) === exploreWidgetKey(widget))) return current;
+    return widget.kind === "aggregation" ? [widget, ...current] : [...current, widget];
+  });
+}
+
+let widgetSequence = 0;
+function createAggregationWidget() {
+  const id = crypto.randomUUID?.() ?? `${Date.now().toString(36)}-${(++widgetSequence).toString(36)}`;
+  addInvestigationWidget({ kind: "aggregation", id, config: null });
+}
+
+function saveAggregationWidget(id: string, config: ExploreAggregation) {
+  return changeInvestigationWidgets(current => current.map(widget => widget.kind === "aggregation" && widget.id === id
+    ? { ...widget, config } : widget));
 }
 
 function showInvestigationDocuments(field: string, value: string) {
@@ -128,8 +163,7 @@ function showInvestigationDocuments(field: string, value: string) {
 }
 
 function removeInvestigationWidget(widget: ExploreWidget) {
-  const next = investigationWidgets.value.filter(item => exploreWidgetKey(item) !== exploreWidgetKey(widget));
-  void nav.setInvestigationWidgets(next.length ? JSON.stringify(next) : undefined);
+  void changeInvestigationWidgets(current => current.filter(item => exploreWidgetKey(item) !== exploreWidgetKey(widget)));
 }
 const isInitializing = computed(() => nav.status.value === 'loading' || nav.status.value === 'error');
 const initializationError = nav.error;
@@ -169,6 +203,13 @@ const selectedSourceName = computed(() => {
 const availableFields = computed(() => {
   if (!sourceDetails.value?.columns) return [];
   return [...sourceDetails.value.columns].sort((a, b) => a.name.localeCompare(b.name));
+});
+const aggregationFields = computed(() => {
+  const fields = new Map(availableFields.value.map(field => [field.name, field]));
+  if (!runs.results?.aggregation) {
+    for (const field of runs.results?.columns ?? []) if (!fields.has(field.name)) fields.set(field.name, field);
+  }
+  return [...fields.values()].sort((a, b) => a.name.localeCompare(b.name));
 });
 
 const isExporting = ref(false);
@@ -1009,7 +1050,11 @@ const onSaveQueryModalSave = async (formData: SaveQueryFormData, done?: () => vo
           @update:window="nav.setWindow"
           @update:limit="nav.setLimit"
           @share="handleShare"
-        />
+        >
+          <template v-if="aggregationWidgetRun && !showFieldsPanel" #create>
+            <ExploreCreateMenu @aggregation="createAggregationWidget" />
+          </template>
+        </ExploreTopBar>
 
         <!-- Main Content Area -->
         <div class="flex flex-1 min-h-0">
@@ -1030,7 +1075,11 @@ const onSaveQueryModalSave = async (formData: SaveQueryFormData, done?: () => vo
             @add-column="handleAddFieldColumn"
             @remove-column="handleRemoveFieldColumn"
             @field-click="handleFieldClick"
-          />
+          >
+            <template v-if="aggregationWidgetRun" #create>
+              <ExploreCreateMenu @aggregation="createAggregationWidget" />
+            </template>
+          </FieldSideBar>
 
           <ResizablePanelGroup direction="horizontal" auto-save-id="explore-ask-chef" class="min-w-0 flex-1">
           <ResizablePanel id="explore-main" :order="1" class="flex flex-col h-full min-w-0 overflow-hidden">
@@ -1179,19 +1228,30 @@ const onSaveQueryModalSave = async (formData: SaveQueryFormData, done?: () => vo
               exploreStore.hasWindow
             ">
               <div
-                v-if="investigationRun && investigationWidgets.length"
+                v-if="visibleWidgets.length"
                 class="grid max-h-[42vh] shrink-0 grid-cols-1 gap-2 overflow-auto border-b p-2 md:grid-cols-2 xl:grid-cols-3"
                 :aria-label="t('explore.investigationWidgets')"
               >
-                <InvestigationWidget
-                  v-for="widget in investigationWidgets"
-                  :key="exploreWidgetKey(widget)"
-                  :widget="widget"
-                  :execution="investigationRun"
-                  :enqueue="enqueueWidget"
-                  @documents="showInvestigationDocuments"
-                  @remove="removeInvestigationWidget(widget)"
-                />
+                <template v-for="widget in visibleWidgets" :key="exploreWidgetKey(widget)">
+                  <AggregationWidget
+                    v-if="widget.kind === 'aggregation' && aggregationWidgetRun"
+                    :widget="widget"
+                    :fields="aggregationFields"
+                    :execution="aggregationWidgetRun"
+                    :enqueue="enqueueWidget"
+                    :save="config => saveAggregationWidget(widget.id, config)"
+                    class="md:col-span-2"
+                    @remove="removeInvestigationWidget(widget)"
+                  />
+                  <InvestigationWidget
+                    v-else-if="widget.kind !== 'aggregation' && investigationRun"
+                    :widget="widget"
+                    :execution="investigationRun"
+                    :enqueue="enqueueWidget"
+                    @documents="showInvestigationDocuments"
+                    @remove="removeInvestigationWidget(widget)"
+                  />
+                </template>
               </div>
 
               <!-- Results Area -->

@@ -12,6 +12,7 @@ import { savedViewsApi, type SavedView, type SavedViewList } from "@/api/savedVi
 import { useAuthStore } from "@/stores/auth";
 import { useExploreRuns } from "@/stores/exploreRuns";
 import { contextRouterGuard } from "@/router/contextGuard";
+import { defaultExploreAggregation } from "@/lib/exploreAggregation";
 import { i18n } from "@/i18n";
 import LogExplorer from "../LogExplorer.vue";
 
@@ -136,6 +137,116 @@ describe("LogExplorer", () => {
     expect(host.querySelectorAll('[data-investigation-widget]')).toHaveLength(2);
     expect(useExploreRuns().shown).toBe(shown);
     expect(JSON.parse(router.currentRoute.value.query.widgets as string)).toContainEqual({ kind: "documents", field: "host", value: "02" });
+  });
+
+  it.each(["clickhouse", "victorialogs"])("creates and edits a pivot widget alongside logs on %s", async (sourceType) => {
+    const selectedSource: Source = {
+      ...source, source_type: sourceType,
+      columns: [...source.columns!, { name: "service", type: "String" }],
+    };
+    const { host, query, router } = await mountExplorer(
+      { q: "status=500", start: "1796965200000", end: "1796968800000" }, noViews, logs, selectedSource,
+    );
+    const shown = useExploreRuns().shown;
+    const range = query.mock.calls[0]![2];
+    const find = (selector: string, label: string, root: ParentNode = document.body) =>
+      [...root.querySelectorAll<HTMLElement>(selector)].find(element => element.textContent?.trim() === label);
+    async function click(selector: string, label: string, root?: ParentNode) {
+      await vi.waitFor(() => expect(find(selector, label, root), `Missing ${selector} with label ${label}`).toBeDefined());
+      find(selector, label, root)!.click();
+    }
+    const create = find("button", "Create", host)!;
+    create.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerType: "mouse" }));
+    create.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await click("[role=menuitem]", "Aggregation");
+    await vi.waitFor(() => expect(host.querySelector("[data-aggregation-widget]")).not.toBeNull());
+    expect(query).toHaveBeenCalledTimes(1);
+    await click("button", "Edit", host.querySelector("[data-aggregation-widget]")!);
+
+    await click("button", "Add row group");
+    document.querySelector<HTMLButtonElement>('button[aria-label="Group by field"]')!.click();
+    await click("[data-item] span.font-medium", "host");
+    await click("button", "Add column group");
+    document.querySelectorAll<HTMLButtonElement>('button[aria-label="Group by field"]')[1].click();
+    await click("[data-item] span.font-medium", "service");
+
+    const groupValue = sourceType === "clickhouse" ? 2 : "2";
+    const columns = [
+      { name: "host", type: sourceType === "clickhouse" ? "Int64" : "String" },
+      { name: "service", type: "String" },
+      { name: "count", type: "UInt64" },
+    ];
+    query.mockImplementation(() => ok({
+      ...logs,
+      logs: [{ host: groupValue, service: "api", count: "7" }, { host: groupValue, service: "web", count: "3" }],
+      columns,
+      aggregation: {
+        shape: "grouped",
+        columns: columns.map(column => ({ ...column, role: column.name === "count" ? "value" : "group" })),
+        interval: "",
+        limit: 0,
+      },
+    }) as never);
+
+    await click("button", "Update preview");
+    const text = 'status=500 | count() as count by "host", "service"';
+    await vi.waitFor(() => expect(lastQuery(query)).toBe(text));
+    expect(query.mock.lastCall![2]).toMatchObject({ start_time: range.start_time, end_time: range.end_time });
+    expect(JSON.parse(router.currentRoute.value.query.widgets as string)[0].config).toBeNull();
+    expect(host.querySelector("[data-aggregation-widget]")?.querySelector("table")).toBeNull();
+
+    await click("button", "Update widget");
+    const widget = host.querySelector("[data-aggregation-widget]")!;
+    await vi.waitFor(() => expect([...widget.querySelectorAll("th")].map(th => th.textContent?.trim())).toEqual(["host", "api", "web"]));
+    expect(router.currentRoute.value.query.q).toBe("status=500");
+    expect(useExploreRuns().shown).toBe(shown);
+    expect(JSON.parse(router.currentRoute.value.query.widgets as string)[0].config.groups).toEqual([
+      { direction: "row", field: "host" }, { direction: "column", field: "service" },
+    ]);
+
+    await click("button", "Edit", widget);
+    await vi.waitFor(() => expect(document.querySelectorAll('button[aria-label="Group by field"]')).toHaveLength(2));
+    await click("button", "Cancel", document.querySelector("[role=dialog]")!);
+
+    query.mockImplementation(() => ok(logs) as never);
+    await click("button", "7", widget);
+    await vi.waitFor(() => expect(lastQuery(query)).toBe(`status=500 and "host"=${JSON.stringify(groupValue)} and "service"="api"`));
+    expect(useExploreRuns().shown).toBe(shown);
+  });
+
+  it("opens documents delimited to the clicked time bucket in a pinned widget", async () => {
+    const { host, query, router } = await mountExplorer({
+      q: 'service="api"',
+      start: String(Date.parse("2026-12-11T10:02:00Z")),
+      end: String(Date.parse("2026-12-11T10:23:00Z")),
+    });
+    const shown = useExploreRuns().shown;
+    query.mockImplementation(() => ok({
+      ...logs,
+      logs: [{ time_bucket: "2026-12-11T10:00:00Z", count: "4" }],
+      columns: [{ name: "time_bucket", type: "DateTime" }, { name: "count", type: "UInt64" }],
+      aggregation: {
+        shape: "timeseries",
+        columns: [{ name: "time_bucket", type: "DateTime", role: "time" }, { name: "count", type: "UInt64", role: "value" }],
+        interval: "5m",
+        limit: 0,
+      },
+    }) as never);
+    await router.replace({ query: { ...router.currentRoute.value.query, widgets: JSON.stringify([{
+      kind: "aggregation", id: "time-test",
+      config: { ...defaultExploreAggregation(), groups: [{ field: null, direction: "row" }], interval: "5m" },
+    }]) } });
+    await vi.waitFor(() => expect(host.querySelector("[data-aggregation-widget] tbody button")).not.toBeNull());
+    expect(query.mock.lastCall![2]).toMatchObject({ query: 'service="api" | count() as count by time as time_bucket', interval: "5m" });
+
+    query.mockImplementation(() => ok(logs) as never);
+    host.querySelector<HTMLButtonElement>("[data-aggregation-widget] tbody button")!.click();
+    await vi.waitFor(() => expect(query.mock.lastCall![2]).toMatchObject({
+      query: 'service="api"',
+      start_time: "2026-12-11T10:02:00.000Z",
+      end_time: "2026-12-11T10:04:59.999999999Z",
+    }));
+    expect(useExploreRuns().shown).toBe(shown);
   });
 
   it("runs the query when a sidebar value is included", async () => {

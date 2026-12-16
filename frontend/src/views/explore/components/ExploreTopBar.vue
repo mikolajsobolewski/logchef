@@ -275,6 +275,7 @@ defineExpose({
           </DropdownMenuRadioGroup>
         </DropdownMenuContent>
       </DropdownMenu>
+      <slot name="create" />
 
       <!-- Live tail streams without a query timeout -->
       <DropdownMenu v-if="!isLive">
